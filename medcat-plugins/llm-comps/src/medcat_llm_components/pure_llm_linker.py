@@ -203,7 +203,7 @@ class PureLLMLinker(AbstractLLMEntityComponent):
         cui_exclude: set[str] = self.l_cnf.filters.cuis_exclude
         self._all_candidates_str = ", ".join(
             f"{cui} ({self._all_candidates[cui]})" for cui in cui_include
-            if self.l_cnf.filters.check_filters(cui)
+            if (self.l_cnf.filters.check_filters(cui) and cui in self._valid_cuis)
         )
         self._cur_cui_include = set(cui_include)
         self._cur_cui_exclude = set(cui_exclude)
