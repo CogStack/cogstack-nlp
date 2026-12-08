@@ -100,23 +100,26 @@ class ModelForBinaryNER(nn.Module):
         if labels is not None:
             labels = labels.long()
             
-            # CRF can't handle -100 labels, so we mask them out.
+            # CRF can't handle -100 labels, so mask them out.
             crf_mask = valid_mask & (labels != -100)
             safe_labels = labels.clone()
             safe_labels[safe_labels == -100] = 0
 
-            # CRF requires the first timestep to be valid for every sequence.
-            crf_mask[:, 0] = True
+            # Remove [CLS] from the CRF sequence
+            crf_emissions = emissions[:, 1:, :]
+            crf_labels = safe_labels[:, 1:]
+            crf_mask = crf_mask[:, 1:]
 
-            # CRF also requires each sequence to have at least one valid timestep.
+            # Ensure every sequence has at least one valid timestep
             no_valid_tokens = ~crf_mask.any(dim=1)
+
             if no_valid_tokens.any():
                 crf_mask[no_valid_tokens, 0] = True
+                crf_labels[no_valid_tokens, 0] = 0
 
-            safe_labels[~crf_mask] = 0
             crf_loss = -self.crf(
-                emissions,
-                safe_labels,
+                crf_emissions,
+                crf_labels,
                 mask=crf_mask,
                 reduction="token_mean",
             )
