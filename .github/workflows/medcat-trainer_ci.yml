@@ -269,7 +269,7 @@ jobs:
           flavor: latest=false
 
   # Build and test each architecture natively before publishing a combined tag.
-  build-and-push:
+  build-and-test:
     name: Build and test (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs:
@@ -374,7 +374,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - image-metadata
-      - build-and-push
+      - build-and-test
     outputs:
       image_version: ${{ needs.image-metadata.outputs.image_version }}
     steps:
