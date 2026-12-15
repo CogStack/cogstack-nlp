@@ -9,7 +9,6 @@ on:
     paths:
       - "medcat-trainer/**"
       - ".github/workflows/medcat-trainer_ci.yml"
-  workflow_dispatch:
 
 permissions:
   contents: read
