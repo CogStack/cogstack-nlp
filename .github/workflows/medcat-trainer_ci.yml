@@ -245,6 +245,11 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
       labels: ${{ steps.meta.outputs.labels }}
       image_version: ${{ steps.meta.outputs.version }}
+      # Same-repository PRs publish pr-<number> tags using the existing secrets.
+      publish: >-
+        ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.head.repo.full_name == github.repository &&
+             github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
       - name: Extract metadata (tags, labels) for Docker MedCATtrainer
         id: meta
@@ -290,7 +295,7 @@ jobs:
           ref: ${{ github.ref }}
 
       - name: Log in to Docker Hub
-        if: github.event_name != 'pull_request'
+        if: needs.image-metadata.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -336,7 +341,7 @@ jobs:
             "${IMAGE_NAME}:test" /home/.venv/bin/python manage.py test api.tests --noinput
 
       - name: Push Docker MedCATtrainer image by digest
-        if: github.event_name != 'pull_request'
+        if: needs.image-metadata.outputs.publish == 'true'
         id: docker_build_push
         uses: docker/build-push-action@v7
         with:
@@ -348,7 +353,7 @@ jobs:
           cache-to: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache-${{ matrix.arch }},mode=max
 
       - name: Export image digest
-        if: github.event_name != 'pull_request'
+        if: needs.image-metadata.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.docker_build_push.outputs.digest }}
         run: |
@@ -356,7 +361,7 @@ jobs:
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
 
       - name: Upload image digest
-        if: github.event_name != 'pull_request'
+        if: needs.image-metadata.outputs.publish == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: medcat-trainer-digest-${{ matrix.arch }}
@@ -366,7 +371,7 @@ jobs:
 
   publish-image:
     name: Publish multi-platform image
-    if: github.event_name != 'pull_request'
+    if: needs.image-metadata.outputs.publish == 'true'
     runs-on: ubuntu-latest
     needs:
       - image-metadata
