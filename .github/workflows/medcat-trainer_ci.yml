@@ -8,10 +8,14 @@ on:
   pull_request:
     paths:
       - "medcat-trainer/**"
-      - ".github/workflows/medcat-trainer**"
+      - ".github/workflows/medcat-trainer_ci.yml"
 
 permissions:
+  contents: read
   id-token: write
+
+env:
+  IMAGE_NAME: cogstacksystems/medcat-trainer
 
 defaults:
   run:
@@ -94,14 +98,14 @@ jobs:
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
-          repository_url: https://test.pypi.org/legacy/
-          packages_dir: medcat-trainer/client/dist
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: medcat-trainer/client/dist
 
       - name: Publish production distribution to PyPI
         if: startsWith(github.ref, 'refs/tags') && ! github.event.release.prerelease
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages_dir: medcat-trainer/client/dist
+          packages-dir: medcat-trainer/client/dist
 
   test-frontend:
     runs-on: ubuntu-latest
@@ -174,7 +178,7 @@ jobs:
       - name: Install Rust
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install Python dependencies with uv
         run: |
@@ -234,35 +238,23 @@ jobs:
             medcat-trainer/webapp/api/htmlcov
           if-no-files-found: ignore
 
-  # Build and test webapp container
-  build-and-push:
+  image-metadata:
     runs-on: ubuntu-latest
-    needs:
-      - test-client
-      - test-frontend
-      - test-backend
     outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      labels: ${{ steps.meta.outputs.labels }}
       image_version: ${{ steps.meta.outputs.version }}
+      # Same-repository PRs publish pr-<number> tags using the existing secrets.
+      publish: >-
+        ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.head.repo.full_name == github.repository &&
+             github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
       - name: Extract metadata (tags, labels) for Docker MedCATtrainer
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: cogstacksystems/medcat-trainer
+          images: ${{ env.IMAGE_NAME }}
           tags: |
             # set latest tag for default branch
             type=raw,value=latest,enable={{is_default_branch}}
@@ -276,34 +268,154 @@ jobs:
             type=match,pattern=medcat-trainer/v(\d+\.\d+\.\d+),group=1
           flavor: latest=false
 
+  # Build and test each architecture natively before publishing a combined tag.
+  build-and-test:
+    name: Build and test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs:
+      - test-client
+      - test-frontend
+      - test-backend
+      - image-metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Log in to Docker Hub
+        if: needs.image-metadata.outputs.publish == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
       - name: Build Docker MedCATtrainer image for testing
-        id: docker_build
         uses: docker/build-push-action@v7
         with:
           context: ./medcat-trainer/webapp/
-          load: true # https://docs.docker.com/build/ci/github-actions/test-before-push/
-          tags: cogstacksystems/medcat-trainer:test
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=cogstacksystems/medcat-trainer:buildcache
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:test
+          labels: ${{ needs.image-metadata.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache-${{ matrix.arch }}
+
+      - name: Check MedCAT v2 and native dependencies
+        run: |
+          docker run --rm "${IMAGE_NAME}:test" /home/.venv/bin/python -c '
+          from importlib.metadata import version
+          from medcat.cat import CAT
+          import spacy
+          import torch
+          medcat_version = version("medcat")
+          assert medcat_version.split(".")[0] == "2", medcat_version
+          assert torch.version.cuda is None, torch.version.cuda
+          spacy.load("en_core_web_md")
+          print(f"MedCAT {medcat_version}, PyTorch {torch.__version__}")
+          '
+          docker run --rm "${IMAGE_NAME}:test" /home/.venv/bin/uwsgi --version
 
       - name: Run Django Tests
         run: |
-          # run tests using the built image
-          docker run --rm cogstacksystems/medcat-trainer:test /home/.venv/bin/python manage.py test
+          # Tests are excluded from the production image by .dockerignore.
+          docker run --rm \
+            --env DB_ENGINE=sqlite3 \
+            --env SECRET_KEY=ci-test-secret-key \
+            --env DEBUG=1 \
+            --mount "type=bind,source=${PWD}/webapp/api/api/tests,target=/home/api/api/tests,readonly" \
+            --mount "type=bind,source=${PWD}/../medcat-test-models,target=/medcat-test-models,readonly" \
+            "${IMAGE_NAME}:test" /home/.venv/bin/python manage.py test api.tests --noinput
 
-      - name: Prune stale Docker build cache
-        run: docker system prune --all --force --volumes
-
-      - name: Push Docker MedCATtrainer image
+      - name: Push Docker MedCATtrainer image by digest
+        if: needs.image-metadata.outputs.publish == 'true'
         id: docker_build_push
         uses: docker/build-push-action@v7
         with:
           context: ./medcat-trainer/webapp/
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=cogstacksystems/medcat-trainer:buildcache
-          cache-to: type=registry,ref=cogstacksystems/medcat-trainer:buildcache,mode=max
+          platforms: ${{ matrix.platform }}
+          labels: ${{ needs.image-metadata.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache-${{ matrix.arch }},mode=max
 
-      - name: Image digest
-        run: echo ${{ steps.docker_build.outputs.digest }}
+      - name: Export image digest
+        if: needs.image-metadata.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.docker_build_push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload image digest
+        if: needs.image-metadata.outputs.publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: medcat-trainer-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-image:
+    name: Publish multi-platform image
+    if: needs.image-metadata.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    needs:
+      - image-metadata
+      - build-and-test
+    outputs:
+      image_version: ${{ needs.image-metadata.outputs.image_version }}
+    steps:
+      - name: Download image digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: medcat-trainer-digest-*
+          merge-multiple: true
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Create and push multi-platform manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE_TAGS: ${{ needs.image-metadata.outputs.tags }}
+        run: |
+          digests=(*)
+          test "${#digests[@]}" -eq 2
+          sources=()
+          for digest in "${digests[@]}"; do
+            sources+=("${IMAGE_NAME}@sha256:${digest}")
+          done
+          tags=()
+          while IFS= read -r tag; do
+            tags+=(--tag "$tag")
+          done <<< "$IMAGE_TAGS"
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+
+      - name: Verify published platforms
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE_VERSION: ${{ needs.image-metadata.outputs.image_version }}
+        run: |
+          docker buildx imagetools inspect "${IMAGE_NAME}:${IMAGE_VERSION}"
+          docker buildx imagetools inspect --raw "${IMAGE_NAME}:${IMAGE_VERSION}" | \
+            jq --exit-status '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | unique == ["amd64", "arm64"]'

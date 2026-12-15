@@ -1,7 +1,7 @@
 # -----------------------------------------------------------------------------
 # Stage 1: Build frontend assets (Node toolchain discarded after this stage)
 # -----------------------------------------------------------------------------
-FROM node:20-bookworm-slim AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:20-bookworm-slim AS frontend-builder
 
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
@@ -28,14 +28,16 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /home
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv \
+# Cached source builds (e.g. uWSGI) can contain architecture-specific objects.
+ARG TARGETARCH
+RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv \
     pip install --no-cache-dir uv && \
     uv sync --frozen --cache-dir=/root/.cache/uv --no-install-project --extra observability
 
-RUN uv run python -m ensurepip --upgrade
+RUN uv run --no-sync python -m ensurepip --upgrade
 
 ARG SPACY_MODELS="en_core_web_md"
-RUN for SPACY_MODEL in ${SPACY_MODELS}; do uv run python -m spacy download ${SPACY_MODEL}; done
+RUN for SPACY_MODEL in ${SPACY_MODELS}; do uv run --no-sync python -m spacy download "${SPACY_MODEL}"; done
 
 # -----------------------------------------------------------------------------
 # Stage 3: Runtime image — no Node, npm, Rust, or frontend devDependencies
