@@ -21,6 +21,7 @@ from medcat.components.addons.meta_cat.meta_cat import MetaCATAddon
 from medcat.components.addons.meta_cat.mctokenizers.tokenizers import TokenizerWrapperBase
 from medcat.components.addons.meta_cat.data_utils import prepare_from_json, encode_category_values
 from medcat.components.addons.meta_cat.ml_utils import create_batch_piped_data
+from medcat.utils.cdb_utils import ch2pt_from_pt2ch
 from medcat.vocab import Vocab
 from torch import nn
 
@@ -86,6 +87,7 @@ class ProjectMetrics(object):
         self.docs2names = {}
         self.docs2texts = {}
         self.meta_task_summary = {}
+        self.fp_only_concepts = []
         self.annotations = self._annotations()
 
     def _annotations(self):
@@ -147,6 +149,16 @@ class ProjectMetrics(object):
                                                                                        extra_cui_filter=extra_cui_filter)
             # remap tps, fns, fps to specific user annotations
             examples = self.enrich_medcat_metrics(examples)
+            # Predicted concepts with no correct gold annotation have no summary row, but their
+            # false positives are needed when concepts are grouped by the hierarchy.
+            gold_cuis = set(concept_count_df['cui'])
+            self.fp_only_concepts = [
+                {'cui': cui,
+                 'concept_name': self.cat.cdb.get_name(cui),
+                 'fps': count,
+                 'fp_examples': examples.get('fp', {}).get(cui, [])}
+                for cui, count in fps.items() if cui not in gold_cuis and count > 0
+            ]
             concept_count_df['fps'] = concept_count_df['cui'].map(fps)
             concept_count_df['fns'] = concept_count_df['cui'].map(fns)
             concept_count_df['tps'] = concept_count_df['cui'].map(tps)
@@ -170,6 +182,33 @@ class ProjectMetrics(object):
         # convert sets to lists and ensure examples are properly formatted
         concept_summary = [{k: list(v) if isinstance(v, set) else v for k, v in row.items()} for row in concept_summary]
         return concept_summary
+
+    def concept_hierarchy(self, cuis) -> Dict[str, Dict]:
+        """
+        Ancestor sub-graph of the given concepts, used to group concept performance by the model hierarchy.
+
+        :param cuis: concepts to collect ancestors for
+        :return: {cui: {'name': preferred name, 'parents': [parent cuis]}}, empty if the CDB has no hierarchy.
+            name is None for ancestors the CDB has no names for, e.g. a subset SNOMED CDB whose
+            hierarchy still reaches concepts outside the subset.
+        """
+        if not self.cat or not self.cat.cdb.addl_info.get('pt2ch'):
+            return {}
+        cdb = self.cat.cdb
+        if not cdb.addl_info.get('ch2pt'):
+            cdb.addl_info['ch2pt'] = ch2pt_from_pt2ch(cdb)
+        ch2pt = cdb.addl_info['ch2pt']
+        hierarchy = {}
+        to_visit = list(cuis)
+        while to_visit:
+            cui = to_visit.pop()
+            if cui in hierarchy:
+                continue
+            parents = list(ch2pt.get(cui, []))
+            name = cdb.get_name(cui)
+            hierarchy[cui] = {'name': name if name != cui else None, 'parents': parents}
+            to_visit.extend(p for p in parents if p not in hierarchy)
+        return hierarchy
 
     def enrich_medcat_metrics(self, examples):
         """
@@ -479,8 +518,13 @@ class ProjectMetrics(object):
         # assumes all projects have the same meta_anno_defs - this would break further up if not the case.
         meta_anno_task_summary = self.mct_export['projects'][0]['meta_anno_defs']
 
+        concept_summary = self.concept_summary()
+        report_cuis = [row['cui'] for row in concept_summary] + [row['cui'] for row in self.fp_only_concepts]
+
         return {'user_stats': self.user_stats().to_dict('records'),
-                'concept_summary': self.concept_summary(),
+                'concept_summary': concept_summary,
+                'concept_fp_only': self.fp_only_concepts,
+                'concept_hierarchy': self.concept_hierarchy(report_cuis),
                 'annotation_summary': anno_df.to_dict('records'),
                 'meta_anno_summary': meta_anns_summary,
                 'projects2doc_ids': self.projects2doc_ids,

@@ -1,7 +1,12 @@
 <template>
   <tr class="result-container">
     <td class="doc-name">{{ documentName }}</td>
-    <td class="cui">{{ result && result.cui }}</td>
+    <td class="cui">
+      {{ result && result.cui }}
+      <div v-if="result && result.gold_cui && result.gold_cui !== result.cui" class="gold-cui">
+        annotated {{ result.gold_cui }}
+      </div>
+    </td>
     <td class="source-value">{{ sourceValue }}</td>
     <td class="accu">{{ accuracy }}</td>
     <td class="text">
@@ -104,5 +109,11 @@ export default {
   > td {
     padding: 10px;
   }
+}
+
+.gold-cui {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  white-space: nowrap;
 }
 </style>

@@ -230,6 +230,72 @@ class EnrichMedcatMetricsTests(TestCase):
         self.assertEqual(fp['source value'], 'asthma')
 
 
+def _hierarchy_cat(pt2ch):
+    cat = MagicMock()
+    cat.cdb.addl_info = {'pt2ch': pt2ch} if pt2ch is not None else {}
+    cat.cdb.get_name.side_effect = lambda cui: f'name-{cui}'
+    return cat
+
+
+class ConceptHierarchyTests(TestCase):
+    def test_collects_every_ancestor_of_the_report_concepts(self):
+        cat = _hierarchy_cat({'ROOT': ['ENDO', 'ASTHMA'], 'ENDO': ['DM'], 'DM': ['DMT1', 'DMT2']})
+        pm = ProjectMetrics(_build_export(), cat=cat)
+
+        hierarchy = pm.concept_hierarchy(['DMT2', 'ASTHMA'])
+
+        self.assertEqual(set(hierarchy), {'DMT2', 'DM', 'ENDO', 'ROOT', 'ASTHMA'})
+        self.assertEqual(hierarchy['DMT2'], {'name': 'name-DMT2', 'parents': ['DM']})
+        self.assertEqual(hierarchy['ROOT']['parents'], [])
+        self.assertNotIn('DMT1', hierarchy)
+
+    def test_handles_multiple_parents_and_cycles(self):
+        cat = _hierarchy_cat({'A': ['C'], 'B': ['C'], 'C': ['A']})
+        pm = ProjectMetrics(_build_export(), cat=cat)
+
+        hierarchy = pm.concept_hierarchy(['C'])
+
+        self.assertEqual(set(hierarchy), {'A', 'B', 'C'})
+        self.assertEqual(sorted(hierarchy['C']['parents']), ['A', 'B'])
+
+    def test_ancestors_without_a_name_in_the_cdb_have_no_name(self):
+        cat = _hierarchy_cat({'ROOT': ['DM']})
+        cat.cdb.get_name.side_effect = lambda cui: 'Diabetes' if cui == 'DM' else cui
+        pm = ProjectMetrics(_build_export(), cat=cat)
+
+        hierarchy = pm.concept_hierarchy(['DM'])
+
+        self.assertEqual(hierarchy['DM']['name'], 'Diabetes')
+        self.assertIsNone(hierarchy['ROOT']['name'])
+
+    def test_empty_without_a_cdb_hierarchy(self):
+        self.assertEqual(ProjectMetrics(_build_export(), cat=_hierarchy_cat(None)).concept_hierarchy(['C001']), {})
+        self.assertEqual(ProjectMetrics(_build_export(), cat=None).concept_hierarchy(['C001']), {})
+
+
+class FpOnlyConceptTests(TestCase):
+    @patch('api.metrics.AnnotatedEntity.objects.get', side_effect=LookupError('missing'))
+    @patch('api.metrics.get_stats')
+    def test_keeps_false_positives_of_concepts_without_correct_annotations(self, mock_get_stats, _mock_get):
+        fp_example = {'cui': 'C003', 'project_id': 1, 'document_id': 1, 'start': 0, 'end': 5}
+        mock_get_stats.return_value = (
+            {'C001': 0, 'C003': 2}, {'C001': 0, 'C002': 0}, {'C001': 2, 'C002': 2},
+            {}, {}, {}, {}, {'tp': {}, 'fn': {}, 'fp': {'C003': [fp_example, dict(fp_example)]}},
+        )
+        cat = _hierarchy_cat({})
+        pm = ProjectMetrics(_build_export(), cat=cat)
+        pm.annotation_df = lambda: ProjectMetrics(_build_export(), cat=None).annotation_df().assign(
+            concept_name=lambda df: df['cui'])
+
+        summary = pm.concept_summary()
+
+        self.assertEqual({row['cui'] for row in summary}, {'C001', 'C002'})
+        self.assertEqual(len(pm.fp_only_concepts), 1)
+        fp_only = pm.fp_only_concepts[0]
+        self.assertEqual((fp_only['cui'], fp_only['concept_name'], fp_only['fps']), ('C003', 'name-C003', 2))
+        self.assertEqual(len(fp_only['fp_examples']), 2)
+
+
 class EmptyExportTests(TestCase):
     def test_handles_empty_documents_without_error(self):
         export = {'projects': [{'id': 1, 'name': 'empty', 'documents': [],
