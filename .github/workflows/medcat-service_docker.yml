@@ -38,6 +38,17 @@ jobs:
           sudo apt-get clean
           df -h # Optional: Check space before build
 
+      - name: Enable multi-platform image loading
+        uses: docker/setup-docker-action@v5
+        with:
+          daemon-config: |
+            {"features": {"containerd-snapshotter": true}}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
@@ -73,6 +84,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: ./medcat-service/
+          platforms: linux/amd64,linux/arm64
           load: true # https://docs.docker.com/build/ci/github-actions/test-before-push/
           allow: network.host
           tags: cogstacksystems/medcat-service:test
@@ -82,18 +94,23 @@ jobs:
           build-args: |
             REINSTALL_CORE_FROM_LOCAL=true
 
-      - name: Run integration tests (matrix variants)
+      - name: Run integration tests (both architectures and all variants)
         run: |
           export IMAGE_TAG=test
-          for variant in v1 v2 DeID; do
-            echo "🧪 Running Examples test for variant: ${variant}"
-            bash scripts/test_examples.sh "${variant}"
+          for platform in linux/amd64 linux/arm64; do
+            export DOCKER_DEFAULT_PLATFORM="$platform"
+            for variant in v1 v2 DeID; do
+              echo "🧪 Running Examples test for ${platform}, variant: ${variant}"
+              bash scripts/test_examples.sh "${variant}"
+            done
           done
 
       - name: Push Docker MedCATservice image
+        id: docker_build_push
         uses: docker/build-push-action@v7
         with:
           context: ./medcat-service/
+          platforms: linux/amd64,linux/arm64
           push: true
           allow: network.host
           tags: ${{ steps.meta.outputs.tags }}
@@ -137,5 +154,5 @@ jobs:
             REINSTALL_CORE_FROM_LOCAL=true
 
       - name: Image digest
-        run: echo ${{ steps.docker_build.outputs.digest }}
+        run: echo ${{ steps.docker_build_push.outputs.digest }}
         working-directory: "./"
