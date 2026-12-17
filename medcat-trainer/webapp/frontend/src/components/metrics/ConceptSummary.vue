@@ -140,7 +140,11 @@
                       @click="removeGroup(item.cui)">
                 <font-awesome-icon icon="object-ungroup"></font-awesome-icon>
               </button>
-              <v-menu v-else-if="hasGroupOptions(item)" location="bottom end" :close-on-content-click="false">
+              <v-menu v-else-if="hasGroupOptions(item)"
+                      location="bottom end"
+                      :close-on-content-click="false"
+                      :model-value="openGroupMenuCui === item.cui"
+                      @update:model-value="open => openGroupMenuCui = open ? item.cui : null">
                 <template #activator="{ props }">
                   <button v-bind="props"
                           type="button"
@@ -151,10 +155,11 @@
                 </template>
                 <div class="row-group-menu">
                   <div class="row-group-title">Group {{ item.concept_name || item.cui }} into</div>
-                  <hierarchy-group-tree v-model="groupCuis"
+                  <hierarchy-group-tree :model-value="groupCuis"
                                         :items="rawItems"
                                         :hierarchy="hierarchy"
                                         :focus-cui="item.cui"
+                                        @update:model-value="selectRowGroups"
                                         :low-f1-threshold="f1Threshold"></hierarchy-group-tree>
                 </div>
               </v-menu>
@@ -428,6 +433,7 @@ export default {
       excludedKeys: [],
       groupCuis: [],
       sidebarOpen: false,
+      openGroupMenuCui: null,
       sortBy: [{ key: 'cui_f1', order: 'asc' }],
       headers: [
           { key: 'concept_name', value: 'concept_name', title: 'Concept Name'},
@@ -603,6 +609,11 @@ export default {
     },
     groupLabel(cui) {
       return conceptName(this.hierarchy, cui) || cui
+    },
+    // Grouping merges the row the menu is anchored to, so close the menu rather than let it jump.
+    selectRowGroups(cuis) {
+      this.groupCuis = cuis
+      this.openGroupMenuCui = null
     },
     removeGroup(cui) {
       this.groupCuis = this.groupCuis.filter(selected => selected !== cui)

@@ -233,7 +233,16 @@ describe('metrics ConceptSummary.vue', () => {
             template: '<span><slot name="activator" :props="{}" /><span class="tooltip-body"><slot /></span></span>'
           },
           'v-progress-linear': { template: '<div><slot /></div>' },
-          'v-menu': { template: '<div class="row-menu"><slot name="activator" :props="{}" /><slot /></div>' },
+          'v-menu': {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template: `
+              <div class="row-menu" :data-open="String(!!modelValue)">
+                <slot name="activator" :props="{ onClick: () => $emit('update:modelValue', true) }" />
+                <slot />
+              </div>
+            `
+          },
           'v-data-table': {
             props: ['items'],
             template: `
@@ -257,10 +266,13 @@ describe('metrics ConceptSummary.vue', () => {
 
     const dmt2Menu = wrapper.findAll('.row-menu')
       .find(menu => menu.find('[aria-label="Group Diabetes mellitus type 2"]').exists())!
+    await dmt2Menu.get('[aria-label="Group Diabetes mellitus type 2"]').trigger('click')
+    expect(dmt2Menu.attributes('data-open')).toBe('true')
     expect(dmt2Menu.findAll('.tree-name').map(name => name.text()))
       .toEqual(['Clinical finding', 'Endocrine disorder', 'Diabetes mellitus', 'Diabetes mellitus type 2'])
     expect(dmt2Menu.text()).toContain('Show 1 parent concept with no name')
     await dmt2Menu.get('[aria-label="Group into Diabetes mellitus"]').setValue(true)
+    expect(wrapper.findAll('.row-menu').map(menu => menu.attributes('data-open'))).not.toContain('true')
 
     expect(wrapper.findAll('.concept-row')).toHaveLength(2)
     expect(wrapper.text()).toContain('3 concepts')
