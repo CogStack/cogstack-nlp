@@ -137,9 +137,11 @@
           </KeepAlive>
 
           <KeepAlive>
-            <div v-if="tab === 'concept_summary'">
+            <div v-if="tab === 'concept_summary'" class="concept-summary-tab">
               <concept-summary
                 :items="conceptSummary.items"
+                :fp-only-items="conceptSummary.fpOnlyItems"
+                :hierarchy="conceptSummary.hierarchy"
                 :docs2text="docs2text">
               </concept-summary>
             </div>
@@ -240,6 +242,8 @@ export default {
         this.reportName = resp.data.results.report_name || resp.data.results.report_name_generated
         this.userStats.items = resp.data.results.user_stats
         this.conceptSummary.items = resp.data.results.concept_summary
+        this.conceptSummary.fpOnlyItems = resp.data.results.concept_fp_only || []
+        this.conceptSummary.hierarchy = resp.data.results.concept_hierarchy || null
 
         this.userStats.items.forEach(userRow => {
           const user = userRow.user
@@ -681,7 +685,7 @@ $metrics-header-height: 50px;
   height: 100%;
 
   .tab-pane {
-    height: calc(100% - 48px);
+    height: 100%;
     overflow-y: auto;
   }
 }
@@ -702,6 +706,10 @@ $metrics-header-height: 50px;
 
 .concept-summary {
   overflow-y: auto;
+}
+
+.concept-summary-tab {
+  height: 100%;
 }
 
 .meta-anno-summary {

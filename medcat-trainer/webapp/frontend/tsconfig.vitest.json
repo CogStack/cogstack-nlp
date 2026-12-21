@@ -7,7 +7,8 @@
     "src/plugins/registry.ts",
     "src/runtimeConfig.ts",
     "src/authCookies.ts",
-    "src/httpAuth.ts"
+    "src/httpAuth.ts",
+    "src/components/metrics/hierarchyGrouping.ts"
   ],
   "exclude": [],
   "compilerOptions": {
