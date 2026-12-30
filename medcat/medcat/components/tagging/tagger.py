@@ -13,11 +13,14 @@ from medcat.config.config import ComponentConfig
 class TagAndSkipTagger(AbstractCoreComponent):
     name = 'tag-and-skip-tagger'
 
-    def __init__(self, preprocessing: Preprocessing) -> None:
+    def __init__(self, preprocessing: Preprocessing,
+                 use_diacritics: bool = False) -> None:
         self.word_skipper = re.compile('^({})$'.format(
             '|'.join(preprocessing.words_to_skip)))
         # Very aggressive punct checker, input will be lowercased
-        self.punct_checker = re.compile(r'[^a-z0-9]+')
+        # NOTE: the letters need to match the ones in spacy_split_all
+        self.punct_checker = re.compile(
+            r'[^a-z0-9ß-öø-ÿ]+' if use_diacritics else r'[^a-z0-9]+')
         self.cnf_p = preprocessing
 
     def get_type(self) -> CoreComponentType:
@@ -44,4 +47,4 @@ class TagAndSkipTagger(AbstractCoreComponent):
             cls, cnf: ComponentConfig, tokenizer: BaseTokenizer,
             cdb: CDB, vocab: Vocab, model_load_path: Optional[str]
             ) -> 'TagAndSkipTagger':
-        return cls(cdb.config.preprocessing)
+        return cls(cdb.config.preprocessing, cdb.config.general.diacritics)
